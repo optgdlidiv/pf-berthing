@@ -21,6 +21,12 @@ Checks flag clashes (same PF, overlapping time, common day), bad timings and loa
   The chart shows one block per line (00–24 hrs × Mon–Sun), grouped by type; a stay past midnight continues in the next day's row.
 Pick what to view/print in **Chart**: PF Berthing, All lines, or one line type. Click a title, PF number or line name on the chart to rename it.
 
+## Auto PF allocation and PFs not to be used
+- In **Trains**, set PF = **Auto** (pasted rows with a blank PF are Auto too) and press **Auto-allocate PFs**. A preview shows the PF chosen for each train before anything changes; **Apply** (undo available).
+- Choice of PF: free on every running day incl. clearance gap and not blocked → capacity closest to the load → shortest idle gap before the train → lower PF number.
+- If no PF is free, the timing can be adjusted in 5-min steps (later only, or earlier/later, up to a limit you set). Adjusted rows are flagged with the original TT timing, shown orange on the chart, listed in Checks, and have a **Revert** button. Adjusted timings are proposals – confirm with TT / Control.
+- **Station setup → PF table → Not to be used**: whole day, or a time window and days, with a reason. Auto-allocation avoids it, the chart greys it out, Free PF finder shows it as BLOCKED, and trains placed there are flagged. The dialog option *also move trains that sit on a PF not to be used* re-plans them in one go. **Re-plan all** reallocates every train.
+
 ## Train count
 **Train count** tab: PF-wise and station-total counts of Terminating, Originating (and how many terminate & originate on the same PF), Passing, EMU and Passenger trains, with the train numbers. Comma-separated train nos. are counted individually (`19337(1),20983(3,6)` = 2); a train no. in several rows is counted once. Choose *All days* or one day; download as CSV.
 

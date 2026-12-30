@@ -124,7 +124,8 @@ textarea{width:100%;min-height:220px;border:1px solid var(--line);border-radius:
       <input id="fQ" class="fld" placeholder="Search train no. / remarks" aria-label="Search">
       <label><input type="checkbox" id="fBad"> Problems only</label>
       <span style="flex:1"></span>
-      <button class="btn pri" id="addRow">+ Add train</button>
+      <button class="btn pri" id="autoBtn" title="Choose PFs for trains marked Auto">Auto-allocate PFs</button>
+      <button class="btn" id="addRow">+ Add train</button>
       <button class="btn" id="sortRows">Sort by PF &amp; time</button>
       <button class="btn" id="paste">Paste from Excel</button>
       <button class="btn" id="csv">Download CSV</button>
@@ -159,7 +160,8 @@ textarea{width:100%;min-height:220px;border:1px solid var(--line);border-radius:
         <label>No. of PFs (0 if none)<input id="sN" class="fld" type="number" min="0" max="40"></label>
         <label>Clearance gap between occupations on a PF (min)<input id="sGap" class="fld" type="number" min="0" max="60"></label>
       </div>
-      <div class="tw" style="max-height:none"><table id="pfT"><thead><tr><th>PF name</th><th>Capacity (coaches)</th><th class="num">Trains</th><th class="num">Mon</th><th class="num">Tue</th><th class="num">Wed</th><th class="num">Thu</th><th class="num">Fri</th><th class="num">Sat</th><th class="num">Sun</th><th class="num">Peak use</th></tr></thead><tbody></tbody></table></div>
+      <div class="tw" style="max-height:none"><table id="pfT"><thead><tr><th>PF name</th><th>Capacity (coaches)</th><th title="Auto-allocation will not use this PF">Not to be used</th><th>Blocked from</th><th>to</th><th>Days</th><th>Reason</th><th class="num">Trains</th><th class="num">Mon</th><th class="num">Tue</th><th class="num">Wed</th><th class="num">Thu</th><th class="num">Fri</th><th class="num">Sat</th><th class="num">Sun</th><th class="num">Peak use</th></tr></thead><tbody></tbody></table></div>
+      <p class="note">“Not to be used”: tick to keep a PF out of auto-allocation (e.g. under maintenance / NI work). Leave from–to blank for the whole day, or give a time window and days (blank days = daily). It is shown greyed on the chart and any train placed there is flagged in Checks.</p>
       <p class="note" id="pfNote">Day columns = hours the PF is occupied that day (occupation past midnight counted on its start day). Peak use = busiest day ÷ 24 h.</p>
       <div id="lnSetup"><h3 style="margin:18px 0 6px">Washing / Stabling / Center lines</h3>
       <div class="bar"><label>Line type <select id="ltSel"><option value="WL">Washing line</option><option value="SL">Stabling line</option><option value="CL">Center line</option><option value="SWL">Stabling &amp; washing line (combined)</option></select></label><button class="btn pri" id="ltAdd">+ Add line</button><span class="note" id="ltHint"></span></div>
@@ -214,6 +216,19 @@ textarea{width:100%;min-height:220px;border:1px solid var(--line);border-radius:
     <div class="panel"><label style="font-weight:600"><input type="checkbox" id="nLnOn"> Washing / Stabling / Center lines</label><p class="note" style="margin:6px 0 0">Lines are added one by one under Station setup (choose type → + Add line).</p></div>
   </div>
   <div class="bar"><button class="btn pri" value="ok">Create</button><button class="btn" value="cancel" formnovalidate>Cancel</button></div>
+</form></dialog>
+<dialog id="dlgAuto" style="width:min(980px,96vw)"><form method="dialog" id="fAuto">
+  <h2 style="margin:0 0 6px">Auto-allocate PFs</h2>
+  <div class="grid2" style="margin-bottom:6px">
+    <div><label style="display:block;margin:4px 0"><input type="radio" name="am" value="auto" checked> Only trains with PF = <b>Auto</b> (others stay where they are)</label>
+      <label style="display:block;margin:4px 0;padding-left:24px"><input type="checkbox" id="aBlk" checked> also move trains that sit on a PF <b>not to be used</b></label>
+      <label style="display:block;margin:4px 0"><input type="radio" name="am" value="all"> Re-plan <b>all</b> trains (ignore current PFs)</label></div>
+    <div><label style="display:block;margin:4px 0"><input type="checkbox" id="aAdj" checked> If no PF is free, adjust timing up to <input id="aMax" class="fld" type="number" min="5" max="180" step="5" value="30" style="width:80px"> min</label>
+      <label style="display:block;margin:4px 0">Adjust <select id="aDir" class="fld"><option value="later">later only</option><option value="both">earlier or later</option></select> in 5-min steps</label></div>
+  </div>
+  <p class="note" style="margin:0 0 8px">Choice of PF: free on every running day (with clearance gap) and not blocked → PF whose capacity is closest to the load → PF with the shortest idle gap before the train (keeps other PFs free) → lower PF number. Adjusted timings are proposals: confirm them with TT / Control before issue.</p>
+  <div class="tw" style="max-height:48vh"><table id="aT"><thead><tr><th>#</th><th>Train</th><th>Type</th><th>Timing</th><th>Days</th><th>Load</th><th>Result</th></tr></thead><tbody></tbody></table></div>
+  <div class="bar" style="margin-top:10px"><span id="aSum" class="note"></span><span style="flex:1"></span><button class="btn" value="preview" id="aPrev">Preview again</button><button class="btn pri" value="apply" id="aApply">Apply</button><button class="btn" value="cancel" formnovalidate>Cancel</button></div>
 </form></dialog>
 <dialog id="dlgPasteL"><form method="dialog" id="fPasteL">
   <h2 style="margin:0 0 6px">Paste line occupations from Excel</h2>
@@ -282,7 +297,7 @@ const dkey=d=>d?d.set.join(''):'';
 function derive(st){
   const names=st.pfs.map(p=>String(p.name));
   const it=st.trains.map((t,i)=>{const iss=[];const s=toMin(t.from),e0=toMin(t.to),d=parseDays(t.days);
-    if(!String(t.pf??'').trim())iss.push('PF missing');else if(!names.includes(String(t.pf).trim()))iss.push('PF '+t.pf+' not defined');
+    if(!String(t.pf??'').trim())iss.push('PF missing');else if(String(t.pf)==='AUTO')iss.push('PF not allocated yet – press Auto-allocate PFs');else if(!names.includes(String(t.pf).trim()))iss.push('PF '+t.pf+' not defined');
     const k0=code(t);if(k0==='TO'){if(!t.arr)iss.push('Arr. train no. missing');if(!t.dep)iss.push('Dep. train no. missing')}else if(!t.arr&&!t.dep)iss.push('Train no. missing');if(s==null)iss.push('From time invalid');if(e0==null)iss.push('To time invalid');
     const aT=toks(t.arr),dT=toks(t.dep),hasBr=[...aT,...dT].some(k=>k.br!=null);
     [...aT,...dT].forEach(k=>{k.d=k.br!=null?parseDays(k.br):d;if(k.br!=null&&!k.d)iss.push('Days in ('+k.br+') not understood')});
@@ -291,6 +306,8 @@ function derive(st){
     if(!hasBr&&!d)iss.push('Days not understood');let e=e0;if(s!=null&&e0!=null){if(e0<s)e=e0+1440;if(e===s)iss.push('From = To')}
     const pf=String(t.pf??'').trim(),pi=names.indexOf(pf),cap=pi>=0?+st.pfs[pi].cap||0:0;const warn=[];
     if(cap&&+t.load>cap)warn.push('Load '+t.load+' > PF capacity '+cap);
+    if(t.orig){const dm=(toMin(t.from)??0)-(toMin(t.orig.from)??0);warn.push('Time adjusted '+(dm>0?'+':'')+dm+' min by auto-allocation (TT '+t.orig.from+'-'+t.orig.to+') – confirm with TT/Control')}
+    if(pi>=0&&s!=null&&e!=null&&dd){const b=blockWin(st.pfs[pi]);if(b&&b.set.some((v,k)=>v&&dd.set[k])&&[-1440,0,1440].some(k=>s<b.e+k&&b.s+k<e))warn.push('PF '+pf+' is marked not to be used'+(b.why?' ('+b.why+')':'')+' at this time')}
     const kk=code(t),lab=kk==='TO'?(t.arr||'?')+'/'+(t.dep||'?'):kk==='O'?(t.dep||t.arr||''):(t.arr||t.dep||'');
     const c=code(t);
     const lines=day=>{if(!hasBr)return[lab+(day==0&&d&&d.label?' ('+d.label+')':'')];
@@ -358,10 +375,12 @@ function svgChart(st,rows,o){
   const sub=['UPDATED WITH EFFECT FROM '+(wef||'—'),st.note||'',o.day?'SHOWING '+DAYN[o.day-1].toUpperCase()+' ('+o.day+') ONLY':'ALL DAYS',o.pages>1?'SHEET '+o.page+' OF '+o.pages:''].filter(Boolean).join('   ·   ');
   P(`<text x="${W/2}" y="50" text-anchor="middle" font-size="12" font-weight="bold" fill="#333">${esc(sub)}</text>`);
   // legend
-  const lg=[['T','TERMINATING'],['O','ORIGINATING'],['TO','TERM → ORIG (SAME PF)'],['P','PASSING'],['E','EMU / PASSENGER'],['X','CLASH']];
+  const lg=[['T','TERMINATING'],['O','ORIGINATING'],['TO','TERM → ORIG (SAME PF)'],['P','PASSING'],['E','EMU / PASSENGER'],['X','CLASH'],['ADJ','TIME ADJUSTED'],['BLK','PF NOT TO BE USED']];
   let lx=X0;const ly=60;
   lg.forEach(([c,t])=>{if(c==='TO'){P(`<rect x="${lx}" y="${ly}" width="14" height="10" fill="${COL.T}"/><rect x="${lx+14}" y="${ly}" width="14" height="10" fill="${COL.O}"/>`)}
     else if(c==='X'){P(`<rect x="${lx}" y="${ly}" width="28" height="10" fill="#FFF1A8" stroke="#FF8C00" stroke-width="2"/>`)}
+    else if(c==='ADJ'){P(`<rect x="${lx}" y="${ly}" width="28" height="10" fill="#FFD8A8" stroke="#C25E00" stroke-width="1.2"/>`)}
+    else if(c==='BLK'){P(`<rect x="${lx}" y="${ly}" width="28" height="10" fill="#D0D3D8" stroke="#7a7f87" stroke-width=".8"/>`)}
     else P(`<rect x="${lx}" y="${ly}" width="28" height="10" fill="${COL[c]}"/>`);
     const tt=o.pdf?t.replace('→','>'):t;P(`<text x="${lx+34}" y="${ly+9}" font-size="10" font-weight="bold" fill="#000">${esc(tt)}</text>`);lx+=48+tw(tt,'bold 10px Arial')});
   P(`<text x="${X0+PW+CAPW}" y="${ly+9}" text-anchor="end" font-size="10" fill="#444">Days: 1=Mon … 7=Sun · bars to exact minute</text>`.replace('…',o.pdf?'...':'…'));
@@ -380,10 +399,15 @@ function svgChart(st,rows,o){
   y=y0;rows.forEach(r=>{
     P(`<rect x="${M}" y="${y}" width="${LEFT}" height="${r.h}" fill="#fff" stroke="#000" stroke-width="1"/><text class="ed" data-ed="pf:${r.k}" x="${M+LEFT/2}" y="${y+r.h/2+10}" text-anchor="middle" font-size="${String(r.pf).length>3?16:28}" font-weight="bold" fill="#000">${esc(r.pf)}</text>`);
     P(`<rect x="${X0+PW}" y="${y}" width="${CAPW}" height="${r.h}" fill="#fff" stroke="#000" stroke-width="1"/><text x="${X0+PW+CAPW/2}" y="${y+r.h/2+7}" text-anchor="middle" font-size="18" font-weight="bold" fill="#000">${esc(r.cap??'')}</text>`);
+    const bw=blockWin(st.pfs[r.k]);
+    if(bw&&(!o.day||bw.set[o.day-1])){const segs=[[bw.s,Math.min(bw.e,1440)]];if(bw.e>1440)segs.push([0,bw.e-1440]);
+      segs.forEach(([a,b],q)=>{const x1=xm(a),x2=xm(b);P(`<rect x="${x1.toFixed(2)}" y="${y+2}" width="${(x2-x1).toFixed(2)}" height="${r.h-4}" fill="#D0D3D8" fill-opacity=".75" stroke="#7a7f87" stroke-width=".8" stroke-dasharray="4 3"/>`);
+        if(q===0){const t1='PF NOT TO BE USED'+(bw.all?'':' '+fmt(bw.s)+'-'+(bw.e%1440===0?'24:00':fmt(bw.e)))+(bw.label&&!o.day?' ('+bw.label+')':'')+(bw.why?' – '+bw.why:'');
+          if(tw(t1,'bold 11px Arial')+8<x2-x1)P(`<text x="${((x1+x2)/2).toFixed(2)}" y="${y+r.h-8}" text-anchor="middle" font-size="11" font-weight="bold" fill="#4a4f57">${esc(t1)}</text>`)}})}
     let ly2=y+6;
     r.lanes.forEach(L=>{const by=ly2+L.lh;
       L.gs.forEach(gp=>{const ids=gp.ms.map(m=>m.i).join(',');
-        const tip=gp.ms.map(m=>`${m.lab} · ${tname(m.c)} · ${fmt(m.s)}-${fmt(m.e)} · ${m.d.label||'Daily'}${m.t.load?' · '+m.t.load+' coaches':''}${m.t.rem?' · '+m.t.rem:''}${m.clash.length?' · CLASH':''}`).join('\n');
+        const tip=gp.ms.map(m=>`${m.lab} · ${tname(m.c)} · ${fmt(m.s)}-${fmt(m.e)} · ${m.d.label||'Daily'}${m.t.load?' · '+m.t.load+' coaches':''}${m.t.rem?' · '+m.t.rem:''}${m.t.orig?' · TIME ADJUSTED (TT '+m.t.orig.from+'-'+m.t.orig.to+')':''}${m.clash.length?' · CLASH':''}`).join('\n');
         P(`<g class="grp" data-ids="${ids}">${o.pdf?'':'<title>'+esc(tip)+'</title>'}`);
         gp.segX.forEach(([a,b],k)=>{bars(gp,a,b,k).forEach(([p,q,f])=>P(`<rect x="${p.toFixed(2)}" y="${by}" width="${Math.max(q-p,1).toFixed(2)}" height="${BAR}" fill="${f}"/>`));
           P(`<rect x="${a.toFixed(2)}" y="${by}" width="${Math.max(b-a,1).toFixed(2)}" height="${BAR}" fill="none" stroke="${gp.clash?'#FF8C00':'#000'}" stroke-width="${gp.clash?2.5:.8}"/>`)});
@@ -391,7 +415,8 @@ function svgChart(st,rows,o){
         P(`<rect class="lb" x="${lx1.toFixed(2)}" y="${lyy}" width="${gp.wl.toFixed(2)}" height="${gp.lh}" fill="${gp.clash?'#FFF1A8':'#fff'}" stroke="#000" stroke-width=".8"/>`);
         gp.lines.forEach((l,k)=>P(`<text x="${gp.cx.toFixed(2)}" y="${lyy+13+k*LH}" text-anchor="middle" font-size="12" font-weight="bold" fill="#000">${esc(l)}</text>`));
         const tx1=gp.cx-gp.wt/2;
-        P(`<rect x="${tx1.toFixed(2)}" y="${by+BAR}" width="${gp.wt.toFixed(2)}" height="${gp.th}" fill="#fff" stroke="#000" stroke-width=".8"/>`);
+        const adj=gp.ms.some(m=>m.t.orig);
+        P(`<rect x="${tx1.toFixed(2)}" y="${by+BAR}" width="${gp.wt.toFixed(2)}" height="${gp.th}" fill="${adj?'#FFD8A8':'#fff'}" stroke="${adj?'#C25E00':'#000'}" stroke-width="${adj?1.2:.8}"/>`);
         gp.tl.forEach((l,k)=>P(`<text x="${gp.cx.toFixed(2)}" y="${by+BAR+11+k*11}" text-anchor="middle" font-size="10" font-weight="bold" fill="#000">${esc(l)}</text>`));
         if(gp.contd){const k=1-gp.main,[a,b]=gp.segX[k],cw=tw(gp.contd,FS);const cx2=Math.min(Math.max((a+b)/2,X0+cw/2+3),X0+PW-cw/2-3);P(`<text x="${cx2.toFixed(2)}" y="${by-3}" text-anchor="middle" font-size="9" font-weight="bold" fill="#000">${esc(gp.contd)}</text>`)}
         P('</g>')});
@@ -452,10 +477,10 @@ function renderTrains(hl=[]){
     const inp=(f,w,cls='',dis=false,ph='')=>`<input data-f="${f}" value="${esc(t[f]??'')}" style="min-width:${w}px" class="${cls}" aria-label="${f}"${dis?' disabled':''} placeholder="${ph}">`;
     const k=x.c,sing=['P','E','G'].includes(k);
     return`<tr data-i="${x.i}"${hl.includes(x.i)?' class="hl"':''}><td class="num" style="color:var(--mute)">${x.i+1}</td>
-<td><select data-f="pf" aria-label="PF" style="min-width:64px"><option value=""></option>${pfo.replace(`<option>${esc(t.pf)}</option>`,`<option selected>${esc(t.pf)}</option>`)}${t.pf&&!s.pfs.some(p=>String(p.name)===String(t.pf))?`<option selected>${esc(t.pf)}</option>`:''}</select></td>
+<td><select data-f="pf" aria-label="PF" style="min-width:76px"><option value=""></option><option value="AUTO"${t.pf==='AUTO'?' selected':''}>Auto</option>${pfo.replace(`<option>${esc(t.pf)}</option>`,`<option selected>${esc(t.pf)}</option>`)}${t.pf&&t.pf!=='AUTO'&&!s.pfs.some(p=>String(p.name)===String(t.pf))?`<option selected>${esc(t.pf)}</option>`:''}</select></td>
 <td><select data-f="kind" aria-label="Type" style="min-width:150px;font-weight:600;color:${k==='T'?'#d00000':k==='O'?'#008a3e':k==='TO'?'#8a4b00':'inherit'}">${KINDS.map(([v,n])=>`<option value="${v}"${k===v?' selected':''}>${n}</option>`).join('')}</select></td>
 <td>${inp('arr',76,'',k==='O',k==='O'?'—':sing?'Train no.':'')}</td><td>${inp('dep',76,'',k!=='O'&&k!=='TO','—')}</td><td>${inp('from',64,x.s==null&&t.from!==''?'bad':'')}</td><td>${inp('to',64,toMin(t.to)==null&&t.to!==''?'bad':'')}</td><td>${x.dIgn?`<input data-f="days" value="${esc(t.days)}" style="min-width:80px;color:var(--mute);text-decoration:line-through" title="Ignored – days are taken from the train no. brackets" aria-label="days">`:inp('days',80,!x.d?'bad':'',false,'Daily')}</td>
-<td>${inp('load',48)}</td><td>${inp('rem',150)}</td><td class="st ${c}">${esc(m)}</td><td><button class="x" data-del="${x.i}" aria-label="Delete row">×</button></td></tr>`}).join('')||`<tr><td colspan="12" class="empty">No trains${q||fp.value||bad?' match the filter':' yet — add or paste from Excel'}.</td></tr>`}
+<td>${inp('load',48)}</td><td>${inp('rem',150)}</td><td class="st ${c}">${esc(m)}${t.orig?` <button class="btn" data-rev="${x.i}" style="min-height:30px;padding:2px 8px;font-size:12px">Revert</button>`:''}</td><td><button class="x" data-del="${x.i}" aria-label="Delete row">×</button></td></tr>`}).join('')||`<tr><td colspan="12" class="empty">No trains${q||fp.value||bad?' match the filter':' yet — add or paste from Excel'}.</td></tr>`}
 $('#trT').addEventListener('change',e=>{const f=e.target.dataset.f;if(!f)return;const i=+e.target.closest('tr').dataset.i;let v=e.target.value.trim();
   const t=st().trains[i],before=desc(t);
   if(f==='kind'){const o=code(t);setKind(t,v);touch(before+': Type '+tname(o)+' → '+tname(v));refresh();return}
@@ -463,19 +488,29 @@ $('#trT').addEventListener('change',e=>{const f=e.target.dataset.f;if(!f)return;
   const old=String(t[f]??'');if(old===v){refresh();return}t[f]=v;
   const FN={pf:'PF',arr:'Arr. train',dep:'Dep. train',from:'PF from',to:'PF to',days:'Days',load:'Load',rem:'Remarks'}[f]||f;
   touch(before+': '+FN+' '+(old||'—')+' → '+(v||'—'));refresh()});
-$('#trT').addEventListener('click',e=>{const d=e.target.dataset.del;if(d==null)return;const i=+d;const row=st().trains.splice(i,1)[0];touch('Deleted '+desc(row));refresh();
+$('#trT').addEventListener('click',e=>{const rv=e.target.dataset.rev;if(rv!=null){const t=st().trains[+rv],b=desc(t);t.from=t.orig.from;t.to=t.orig.to;delete t.orig;t.pf='AUTO';
+    touch(b+': time adjustment reverted to TT '+t.from+'-'+t.to+', PF set back to Auto');refresh();toast('Timing restored; PF set to Auto – run Auto-allocate again or choose a PF');return}
+  const d=e.target.dataset.del;if(d==null)return;const i=+d;const row=st().trains.splice(i,1)[0];touch('Deleted '+desc(row));refresh();
   toast('Train '+(row.arr||row.dep||'row')+' deleted',()=>{st().trains.splice(i,0,row);touch('Undo delete: restored '+desc(row));refresh()})});
 ['#fPf','#fBad'].forEach(s=>$(s).addEventListener('change',()=>renderTrains()));$('#fQ').addEventListener('input',()=>renderTrains());
-$('#addRow').onclick=()=>{const pf=$('#fPf').value||'';st().trains.unshift({pf,kind:'T',arr:'',dep:'',from:'',to:'',days:'Daily',load:'',rem:''});touch('Added a new train row'+(pf?' on PF '+pf:''));refresh();const r=$('#trT tbody tr');r&&r.querySelector('select').focus()};
+$('#addRow').onclick=()=>{const pf=$('#fPf').value||'AUTO';st().trains.unshift({pf,kind:'T',arr:'',dep:'',from:'',to:'',days:'Daily',load:'',rem:''});touch('Added a new train row'+(pf==='AUTO'?' (PF Auto)':' on PF '+pf));refresh();const r=$('#trT tbody tr');r&&r.querySelector('select').focus()};
 $('#sortRows').onclick=()=>{const s=st(),ord=s.pfs.map(p=>String(p.name));s.trains.sort((a,b)=>{const pa=ord.indexOf(String(a.pf)),pb=ord.indexOf(String(b.pf));return (pa<0?999:pa)-(pb<0?999:pb)||(toMin(a.from)??9999)-(toMin(b.from)??9999)});touch('Sorted train list by PF & time (no timing changed)');refresh()};
 
 function renderSetup(){const s=st();$('#sTPf').value=titlePF(s);$('#sTLn').value=titleLn(s);$('#tPfL').classList.toggle('hid',!s.pfs.length);$('#tLnL').classList.toggle('hid',!s.lines.length);$('#sName').value=s.name||'';$('#sWef').value=s.wef||'';$('#sNote').value=s.note||'';$('#sN').value=s.pfs.length;$('#sGap').value=s.gap||0;
   $('#pfT tbody').innerHTML=s.pfs.map((p,k)=>{const mine=IT.filter(x=>x.ok&&x.pf===String(p.name));
     const hrs=[0,1,2,3,4,5,6].map(d=>mine.filter(x=>x.d.set[d]).reduce((a,x)=>a+(x.e-x.s),0)/60);const pk=Math.max(...hrs);
-    return`<tr data-k="${k}"><td><input data-p="name" value="${esc(p.name)}" style="min-width:70px" aria-label="PF name"></td><td><input data-p="cap" value="${esc(p.cap??'')}" style="min-width:70px" aria-label="Capacity"></td><td class="num">${mine.length}</td>${hrs.map(h=>`<td class="num">${h.toFixed(1)}</td>`).join('')}<td class="num"><b>${Math.round(pk/24*100)}%</b></td></tr>`}).join('')}
+    return`<tr data-k="${k}"><td><input data-p="name" value="${esc(p.name)}" style="min-width:70px" aria-label="PF name"></td><td><input data-p="cap" value="${esc(p.cap??'')}" style="min-width:70px" aria-label="Capacity"></td>
+<td style="text-align:center"><input type="checkbox" data-p="off"${p.block&&p.block.on?' checked':''} aria-label="Not to be used" style="width:22px;height:22px;min-height:0"></td>
+<td><input data-p="bf" value="${esc(p.block?.from??'')}" placeholder="all day" style="min-width:64px" aria-label="Blocked from"></td><td><input data-p="bt" value="${esc(p.block?.to??'')}" placeholder="" style="min-width:64px" aria-label="Blocked to"></td>
+<td><input data-p="bd" value="${esc(p.block?.days??'')}" placeholder="Daily" style="min-width:70px" aria-label="Blocked days"></td><td><input data-p="bw" value="${esc(p.block?.why??'')}" placeholder="e.g. NI work" style="min-width:110px" aria-label="Reason"></td>
+<td class="num">${mine.length}</td>${hrs.map(h=>`<td class="num">${h.toFixed(1)}</td>`).join('')}<td class="num"><b>${Math.round(pk/24*100)}%</b></td></tr>`}).join('')}
 $('#pfT').addEventListener('change',e=>{const f=e.target.dataset.p;if(!f)return;const k=+e.target.closest('tr').dataset.k,s=st();const v=e.target.value.trim();
   if(f==='name'){const old=String(s.pfs[k].name);if(!v||s.pfs.some((p,j)=>j!==k&&String(p.name)===v)){e.target.value=old;toast('PF name must be unique and not blank');return}
     s.trains.forEach(t=>{if(String(t.pf)===old)t.pf=v});s.pfs[k].name=v;touch('PF '+old+' renamed to '+v)}
+  else if(['off','bf','bt','bd','bw'].includes(f)){const P=s.pfs[k],b=(P.block??={on:false,from:'',to:'',days:'',why:''});
+    if(f==='off'){b.on=e.target.checked;touch('PF '+P.name+(b.on?' marked NOT TO BE USED'+blkTxt(b):' available again'))}
+    else{const key={bf:'from',bt:'to',bd:'days',bw:'why'}[f],nv=(f==='bf'||f==='bt')?normTime(v):v,o=b[key]||'';if(o===nv){refresh();return}b[key]=nv;
+      if((f==='bf'||f==='bt'||f==='bd')&&nv)b.on=true;touch('PF '+P.name+' block '+{from:'from',to:'to',days:'days',why:'reason'}[key]+' '+(o||'—')+' → '+(nv||'—'))}}
   else{const o=s.pfs[k].cap;s.pfs[k].cap=v===''?'':+v||v;touch('PF '+s.pfs[k].name+' capacity '+(o||'—')+' → '+(v||'—'))}refresh()});
 [['#sName','name'],['#sWef','wef'],['#sNote','note'],['#sGap','gap']].forEach(([id,f])=>$(id).addEventListener('change',e=>{const o=st()[f];st()[f]=f==='gap'?Math.max(0,+e.target.value||0):e.target.value.trim();
   touch({name:'Station name',wef:'With effect from',note:'Heading note',gap:'Clearance gap (min)'}[f]+' '+(o||'—')+' → '+(st()[f]||'—'));refresh()}));
@@ -489,7 +524,9 @@ function renderFinder(){const s=st(),f=toMin($('#qF').value),t0=toMin($('#qT').v
   if(f==null||t0==null||!d){$('#fT tbody').innerHTML='<tr><td colspan="5" class="empty">Enter valid times and days.</td></tr>';return}
   const e=t0<=f?t0+1440:t0;
   $('#fT tbody').innerHTML=s.pfs.map(p=>{const hit=IT.filter(x=>x.ok&&x.pf===String(p.name)&&x.d.set.some((v,k)=>v&&d.set[k])&&[-1440,0,1440].some(k=>x.s+k<e+g&&f<x.e+k+g));
-    const cap=+p.cap||0;return`<tr><td><b>${esc(p.name)}</b></td><td class="num">${esc(p.cap??'')}</td><td class="${hit.length?'busy':'free'}">${hit.length?'BUSY':'FREE'}</td><td>${cap&&ld?(ld<=cap?'Yes':'<span class="busy">No</span>'):'—'}</td><td>${hit.map(x=>esc(x.lab+' '+fmt(x.s)+'-'+fmt(x.e)+(x.d.label?' ('+x.d.label+')':''))).join('; ')}</td></tr>`}).join('')}
+    const b=blockWin(p),blk=b&&b.set.some((v,k)=>v&&d.set[k])&&[-1440,0,1440].some(k=>f<b.e+k&&b.s+k<e);
+    const cap=+p.cap||0,txt=hit.map(x=>esc(x.lab+' '+fmt(x.s)+'-'+fmt(x.e)+(x.d.label?' ('+x.d.label+')':'')));if(blk)txt.unshift('<b>NOT TO BE USED'+esc(blkTxt(p.block))+'</b>');
+    return`<tr><td><b>${esc(p.name)}</b></td><td class="num">${esc(p.cap??'')}</td><td class="${hit.length||blk?'busy':'free'}">${blk?'BLOCKED':hit.length?'BUSY':'FREE'}</td><td>${cap&&ld?(ld<=cap?'Yes':'<span class="busy">No</span>'):'—'}</td><td>${txt.join('; ')}</td></tr>`}).join('')}
 ['#qF','#qT','#qD','#qL'].forEach(s=>$(s).addEventListener('input',renderFinder));
 
 function renderChecks(){const go=i=>`<a data-go="${i}">${esc(IT[i].lab||'row '+(i+1))}</a>`;const out=[];
@@ -570,6 +607,7 @@ $('#dlgPaste').addEventListener('close',()=>{if($('#dlgPaste').returnValue!=='ok
   const add=rows.filter(r=>r.some(Boolean)).map(r=>{const k=parseKind(r[1]);
     const o=k!=null?{pf:r[0]||'',kind:k,arr:r[2]||'',dep:r[3]||'',from:r[4],to:r[5],days:r[6],load:r[7],rem:r[8]}
       :{pf:r[0]||'',kind:null,arr:r[1]||'',dep:r[2]||'',from:r[3],to:r[4],days:r[5],load:r[7],rem:r[8],k2:parseKind(r[6])};
+    if(!String(o.pf).trim()||/^(auto|a|\?)$/i.test(String(o.pf).trim()))o.pf='AUTO';
     const t={pf:o.pf,arr:String(o.arr).replace(/\s+/g,''),dep:String(o.dep).replace(/\s+/g,''),from:normTime(o.from),to:normTime(o.to),days:o.days||'Daily',load:o.load||'',rem:o.rem||''};
     const kk=o.kind||o.k2||legacy(t);if(kk==='TO')t.kind='TO';else setKind(t,kk);return t});
   const s=st(),rep=document.querySelector('input[name=pm]:checked').value==='rep';
@@ -881,6 +919,55 @@ $('#chart').addEventListener('click',e=>{const t=e.target.closest('.ed');if(!t||
     const ch=key==='titlePF'||key==='titleLn'?setTitle(key,v):key.startsWith('pf:')?renamePF(+key.slice(3),v):renameLine(+key.slice(5),v);if(ch)refresh()};
   inp.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();fin(true)}else if(ev.key==='Escape')fin(false)});inp.addEventListener('blur',()=>fin(true))},true);
 [['#sTPf','titlePF'],['#sTLn','titleLn']].forEach(([id,f])=>$(id).addEventListener('change',e=>{if(setTitle(f,e.target.value))refresh()}));
+/* =================== AUTO PF ALLOCATION & BLOCKED PFs =================== */
+function blockWin(p){const b=p&&p.block;if(!b||!b.on)return null;const d=parseDays(b.days)||{set:[1,1,1,1,1,1,1],label:''};
+  let s0=toMin(b.from),e0=toMin(b.to);if(s0==null&&e0==null){s0=0;e0=1440}else{if(s0==null)s0=0;if(e0==null)e0=1440;if(e0<=s0)e0+=1440}
+  return{s:s0,e:e0,set:d.set,label:d.label,why:String(b.why||'').trim(),all:s0===0&&e0===1440}}
+function blkTxt(b){const w=blockWin({block:{...b,on:true}});if(!w)return'';return(w.all?' all day':' '+fmt(w.s)+'-'+(w.e%1440===0?'24:00':fmt(w.e)))+(w.label?' ('+w.label+')':'')+(w.why?' – '+w.why:'')}
+const ovl=(a,b,c,d,g=0)=>[-1440,0,1440].some(k=>a<d+k+g&&c+k<b+g);
+function planAuto(s,mode,adj,maxAdj,dir,mvBlk){const D=derive(s),g=+s.gap||0;
+  const P=s.pfs.map((p,k)=>({k,name:String(p.name),cap:+p.cap||0,b:blockWin(p)}));
+  const timed=x=>x.s!=null&&x.e!=null&&x.d&&(x.t.arr||x.t.dep);
+  const onBlk=x=>{const p=P.find(p=>p.name===x.pf);return!!(p&&p.b&&x.d&&p.b.set.some((v,k)=>v&&x.d.set[k])&&ovl(x.s,x.e,p.b.s,p.b.e))};
+  const pend=D.filter(x=>timed(x)&&(mode==='all'||String(x.t.pf)==='AUTO'||(mvBlk&&x.ok&&onBlk(x))));
+  const occ=D.filter(x=>mode!=='all'&&x.ok&&!pend.includes(x)).map(x=>({pf:x.pf,s:x.s,e:x.e,set:x.d.set,lab:x.lab}));
+  pend.sort((a,b)=>a.s-b.s||(b.e-b.s)-(a.e-a.s));
+  const shifts=[0];if(adj)for(let m=5;m<=maxAdj;m+=5){shifts.push(m);if(dir==='both')shifts.push(-m)}
+  const busyBy=(pf,s0,e0,set)=>{const o=occ.filter(o=>o.pf===pf&&o.set.some((v,k)=>v&&set[k])&&ovl(s0,e0,o.s,o.e,g)).map(o=>o.lab);const b=P.find(p=>p.name===pf).b;
+    if(b&&b.set.some((v,k)=>v&&set[k])&&ovl(s0,e0,b.s,b.e))o.unshift('not to be used'+(b.why?' ('+b.why+')':''));return o};
+  const out=[];
+  pend.forEach(x=>{const load=+x.t.load||0,fits=P.filter(p=>!(load&&p.cap&&load>p.cap));let done=null;
+    if(!fits.length){out.push({x,why:'Load '+load+' coaches is more than every PF'});return}
+    for(const sh of shifts){const s0=x.s+sh,e0=x.e+sh;if(s0<0||s0>=1440)continue;
+      const free=fits.filter(p=>!busyBy(p.name,s0,e0,x.d.set).length);if(!free.length)continue;
+      const gapBefore=p=>{let m=1e9;occ.filter(o=>o.pf===p.name&&o.set.some((v,k)=>v&&x.d.set[k])).forEach(o=>{[-1440,0,1440].forEach(k=>{const d=s0-(o.e+k);if(d>=0&&d<m)m=d})});return m};
+      free.sort((a,b)=>((load&&a.cap?a.cap-load:0)-(load&&b.cap?b.cap-load:0))||(gapBefore(a)-gapBefore(b))||(a.k-b.k));
+      done={x,pf:free[0].name,sh,s0,e0};break}
+    if(done){out.push(done);occ.push({pf:done.pf,s:done.s0,e:done.e0,set:x.d.set,lab:x.lab})}
+    else{const who=fits.slice(0,6).map(p=>'PF '+p.name+': '+busyBy(p.name,x.s,x.e,x.d.set).slice(0,2).join(', ')).join(' · ');
+      out.push({x,why:'No PF free'+(adj?' within '+(dir==='both'?'±':'+')+maxAdj+' min':' at this time')+' — '+who})}});
+  return out}
+let PLAN=null;
+function showPlan(){const s=st(),mode=document.querySelector('input[name=am]:checked').value,adj=$('#aAdj').checked,mx=Math.max(5,Math.min(180,+$('#aMax').value||30)),dir=$('#aDir').value;
+  s.adjMax=mx;s.adjDir=dir;$('#aBlk').disabled=mode==='all';PLAN=planAuto(s,mode,adj,mx,dir,$('#aBlk').checked);
+  const ok=PLAN.filter(p=>p.pf),moved=ok.filter(p=>p.sh),fail=PLAN.filter(p=>!p.pf);
+  $('#aT tbody').innerHTML=PLAN.map(p=>{const x=p.x,t=x.t,cur=String(t.pf);
+    const res=p.pf?`<b class="free">→ PF ${esc(p.pf)}</b>${cur!=='AUTO'&&cur!==p.pf?` <span class="note">(was PF ${esc(cur)})</span>`:''}${p.sh?` <b style="color:var(--warn)">time ${p.sh>0?'+':''}${p.sh} min → ${fmt(p.s0)}-${fmt(p.e0)}</b>`:''}`:`<span class="busy">Not placed</span> <span class="note">${esc(p.why)}</span>`;
+    return`<tr><td class="num">${x.i+1}</td><td><b>${esc(x.lab)}</b></td><td>${esc(tname(x.c))}</td><td>${fmt(x.s)}-${fmt(x.e)}</td><td>${esc(x.d.label||'Daily')}</td><td>${esc(t.load||'')}</td><td>${res}</td></tr>`}).join('')||'<tr><td colspan="7" class="empty">No trains to allocate. Set PF = Auto on the trains you want placed, block a PF, or choose “Re-plan all”.</td></tr>';
+  $('#aSum').textContent=PLAN.length?`${ok.length} of ${PLAN.length} placed`+(moved.length?`, ${moved.length} with adjusted timing`:'')+(fail.length?`, ${fail.length} could not be placed`:''):'';
+  $('#aApply').disabled=!ok.length}
+$('#autoBtn').onclick=()=>{const s=st();if(!s)return;$('#aMax').value=s.adjMax||30;$('#aDir').value=s.adjDir||'later';
+  document.querySelector('input[name=am][value=auto]').checked=true;
+  showPlan();$('#dlgAuto').showModal()};
+['#aAdj','#aMax','#aDir','#aBlk'].forEach(q=>$(q).addEventListener('change',showPlan));$$('input[name=am]').forEach(r=>r.addEventListener('change',showPlan));
+$('#aPrev').addEventListener('click',e=>{e.preventDefault();showPlan()});
+$('#dlgAuto').addEventListener('close',()=>{if($('#dlgAuto').returnValue!=='apply'||!PLAN)return;const s=st(),snap=JSON.stringify(s.trains),ok=PLAN.filter(p=>p.pf);
+  const lines=[];ok.forEach(p=>{const t=s.trains[p.x.i],b=desc(t);t.pf=p.pf;
+    if(p.sh){if(!t.orig)t.orig={from:t.from,to:t.to};t.from=fmt(p.s0);t.to=p.e0%1440===0?'24:00':fmt(p.e0);
+      if(t.from===t.orig.from&&t.to===t.orig.to)delete t.orig}
+    lines.push(b+' → PF '+p.pf+(p.sh?' with timing '+(p.sh>0?'+':'')+p.sh+' min ('+t.from+'-'+t.to+')':''))});
+  touch('Auto-allocated '+ok.length+' train(s): '+lines.join('; '));refresh();
+  toast(ok.length+' train(s) placed'+(PLAN.length>ok.length?', '+(PLAN.length-ok.length)+' not placed – see Checks':''),()=>{s.trains=JSON.parse(snap);touch('Undo auto-allocation');refresh()})});
 /* ---------- toast ---------- */
 let tT=null;function toast(m,undo,lbl='Undo'){const t=$('#toast');$('#toastT').textContent=m;$('#toastB').textContent=lbl;$('#toastB').classList.toggle('hid',!undo);$('#toastB').onclick=()=>{undo&&undo();t.classList.remove('on')};t.classList.add('on');clearTimeout(tT);tT=setTimeout(()=>t.classList.remove('on'),undo?7000:3500)}
 
