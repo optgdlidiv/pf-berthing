@@ -82,6 +82,7 @@ textarea{width:100%;min-height:220px;border:1px solid var(--line);border-radius:
   <select id="stSel" aria-label="Station"></select>
   <button class="btn dark" id="newSt">+ New station</button>
   <button class="btn pri" id="saveF" title="Save (Ctrl+S)">Save</button>
+  <button class="btn dark" id="impB" title="Read an Excel berthing chart, line chart or train list and fill everything in">Import Excel</button>
   <button class="btn dark" id="openF" title="Open a station file (.json) from this computer">Open file</button>
   <button class="btn dark" id="dlF" title="Download this station as a .json file">Download file</button>
   <button class="btn dark" id="ghB" title="Store all charts in your Google Drive">Drive: off</button>
@@ -216,6 +217,18 @@ textarea{width:100%;min-height:220px;border:1px solid var(--line);border-radius:
     <div class="panel"><label style="font-weight:600"><input type="checkbox" id="nLnOn"> Washing / Stabling / Center lines</label><p class="note" style="margin:6px 0 0">Lines are added one by one under Station setup (choose type → + Add line).</p></div>
   </div>
   <div class="bar"><button class="btn pri" value="ok">Create</button><button class="btn" value="cancel" formnovalidate>Cancel</button></div>
+</form></dialog>
+<dialog id="dlgImp" style="width:min(1100px,96vw)"><form method="dialog" id="fImp">
+  <h2 style="margin:0 0 6px">Import from Excel</h2>
+  <label id="iDrop" style="display:block;border:2px dashed var(--line);border-radius:8px;padding:16px;text-align:center;cursor:pointer;margin-bottom:8px"><b>Drop an .xlsx / .csv file here or click to choose</b><br><span class="note">Old PF berthing chart · stabling / washing line chart · timetable or any train list (any column order)</span><input type="file" id="iFile" accept=".xlsx,.xlsm,.csv,.txt" class="hid"></label>
+  <div id="iInfo" class="note" style="margin-bottom:6px"></div>
+  <div class="bar" style="margin-bottom:6px"><label>Sheet <select id="iSheet" class="fld" style="max-width:640px"></select></label></div>
+  <div id="iMapW" class="hid"><p class="note" style="margin:0 0 4px">Columns as understood — change any that are wrong:</p><div id="iMap"></div></div>
+  <div id="iDurW" class="hid bar"><label class="note">If only arrival time is given, PF is released <input id="iTerm" class="fld" type="number" min="0" max="240" value="30" style="width:70px"> min after arrival</label><label class="note">If only departure time is given, rake is placed <input id="iOrig" class="fld" type="number" min="0" max="240" value="30" style="width:70px"> min before</label></div>
+  <div class="tw" id="iPrev" style="max-height:42vh"></div>
+  <div class="bar" style="margin-top:10px"><label>Put into <select id="iTgt" class="fld"><option value="new">a new station</option><option value="add">current station (add)</option><option value="rep">current station (replace its trains / occupations)</option></select></label>
+    <label>Station name <input id="iName" class="fld" style="width:220px"></label><label><input type="checkbox" id="iAuto" checked> then auto-allocate PFs</label>
+    <span id="iCount" class="note"></span><span style="flex:1"></span><button class="btn pri" value="ok" id="iGo">Import</button><button class="btn" value="cancel" formnovalidate>Cancel</button></div>
 </form></dialog>
 <dialog id="dlgAuto" style="width:min(980px,96vw)"><form method="dialog" id="fAuto">
   <h2 style="margin:0 0 6px">Auto-allocate PFs</h2>
@@ -529,7 +542,7 @@ function renderFinder(){const s=st(),f=toMin($('#qF').value),t0=toMin($('#qT').v
     return`<tr><td><b>${esc(p.name)}</b></td><td class="num">${esc(p.cap??'')}</td><td class="${hit.length||blk?'busy':'free'}">${blk?'BLOCKED':hit.length?'BUSY':'FREE'}</td><td>${cap&&ld?(ld<=cap?'Yes':'<span class="busy">No</span>'):'—'}</td><td>${txt.join('; ')}</td></tr>`}).join('')}
 ['#qF','#qT','#qD','#qL'].forEach(s=>$(s).addEventListener('input',renderFinder));
 
-function renderChecks(){const go=i=>`<a data-go="${i}">${esc(IT[i].lab||'row '+(i+1))}</a>`;const out=[];
+function renderChecks(){const go=i=>`<a data-go="${i}">${esc(IT[i].lab||'(no train no.)')}</a>`;const out=[];
   IT.forEach(x=>{if(!x.ok)out.push(`<div class="issue">Row ${x.i+1} ${go(x.i)}: ${esc(x.iss.join(', '))} — not drawn on chart.</div>`)});
   IT.forEach(x=>x.clash.forEach(j=>{if(j>x.i){const y=IT[j],days=x.d.set.map((v,k)=>v&&y.d.set[k]?k+1:0).filter(Boolean);
     out.push(`<div class="issue">PF ${esc(x.pf)}: ${go(x.i)} ${fmt(x.s)}-${fmt(x.e)} clashes with ${go(j)} ${fmt(y.s)}-${fmt(y.e)} on day(s) ${days.join(',')}.</div>`)}}));
@@ -968,6 +981,230 @@ $('#dlgAuto').addEventListener('close',()=>{if($('#dlgAuto').returnValue!=='appl
     lines.push(b+' → PF '+p.pf+(p.sh?' with timing '+(p.sh>0?'+':'')+p.sh+' min ('+t.from+'-'+t.to+')':''))});
   touch('Auto-allocated '+ok.length+' train(s): '+lines.join('; '));refresh();
   toast(ok.length+' train(s) placed'+(PLAN.length>ok.length?', '+(PLAN.length-ok.length)+' not placed – see Checks':''),()=>{s.trains=JSON.parse(snap);touch('Undo auto-allocation');refresh()})});
+/* =================== SMART EXCEL IMPORT =================== */
+/* --- minimal .xlsx reader: zip (DecompressionStream) + XML; keeps values, fills, merges --- */
+async function unzip(buf){const dv=new DataView(buf),u8=new Uint8Array(buf);let eo=-1;
+  for(let i=buf.byteLength-22;i>=Math.max(0,buf.byteLength-70000);i--)if(dv.getUint32(i,true)===0x06054b50){eo=i;break}
+  if(eo<0)throw new Error('Not an .xlsx file (old .xls? open it in Excel and Save As .xlsx)');
+  const n=dv.getUint16(eo+10,true);let p=dv.getUint32(eo+16,true);const files={};
+  for(let k=0;k<n;k++){if(dv.getUint32(p,true)!==0x02014b50)break;const m=dv.getUint16(p+10,true),cs=dv.getUint32(p+20,true),nl=dv.getUint16(p+28,true),el=dv.getUint16(p+30,true),cl=dv.getUint16(p+32,true),lo=dv.getUint32(p+42,true);
+    const name=new TextDecoder().decode(u8.subarray(p+46,p+46+nl));files[name]={m,cs,lo};p+=46+nl+el+cl}
+  return async name=>{const f=files[name];if(!f)return null;const ln=dv.getUint16(f.lo+26,true),le=dv.getUint16(f.lo+28,true),st=f.lo+30+ln+le,data=u8.slice(st,st+f.cs);
+    if(f.m===0)return new TextDecoder().decode(data);
+    return await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text()}}
+const XP=t=>new DOMParser().parseFromString(t,'application/xml');
+const TN=(n,t)=>[...n.getElementsByTagNameNS('*',t)];
+const IDX=['000000','FFFFFF','FF0000','00FF00','0000FF','FFFF00','FF00FF','00FFFF','000000','FFFFFF','FF0000','00FF00','0000FF','FFFF00','FF00FF','00FFFF','800000','008000','000080','808000','800080','008080','C0C0C0','808080','9999FF','993366','FFFFCC','CCFFFF','660066','FF8080','0066CC','CCCCFF','000080','FF00FF','FFFF00','00FFFF','800080','800000','008080','0000FF','00CCFF','CCFFFF','CCFFCC','FFFF99','99CCFF','FF99CC','CC99FF','FFCC99','3366FF','33CCCC','99CC00','FFCC00','FF9900','FF6600','666699','969696','003366','339966','003300','333300','993300','993366','333399','333333'];
+function col2n(s){let n=0;for(const ch of s)n=n*26+ch.charCodeAt(0)-64;return n}
+function refRC(r){const m=/^([A-Z]+)(\d+)$/.exec(r);return m?[+m[2],col2n(m[1])]:null}
+async function readXlsx(buf){const get=await unzip(buf);
+  const ssx=await get('xl/sharedStrings.xml'),ss=ssx?TN(XP(ssx),'si').map(si=>TN(si,'t').map(t=>t.textContent).join('')):[];
+  let theme=[];const th=await get('xl/theme/theme1.xml');
+  if(th){const sch=TN(XP(th),'clrScheme')[0];if(sch){const a=[...sch.children].map(c=>{const s=c.firstElementChild;return s?(s.getAttribute('lastClr')||s.getAttribute('val')||'000000'):'000000'});theme=[a[1],a[0],a[3],a[2],...a.slice(4)]}}
+  const tint=(hex,t)=>{if(!t)return hex;return[0,2,4].map(i=>{let c=parseInt(hex.substr(i,2),16);c=t<0?c*(1+t):c+(255-c)*t;return Math.round(Math.max(0,Math.min(255,c))).toString(16).padStart(2,'0')}).join('').toUpperCase()};
+  const colorOf=el=>{if(!el)return null;let h=null;if(el.getAttribute('rgb'))h=el.getAttribute('rgb').slice(-6);else if(el.getAttribute('theme')!=null)h=theme[+el.getAttribute('theme')]||null;else if(el.getAttribute('indexed')!=null){const i=+el.getAttribute('indexed');h=i<64?IDX[i]:null}
+    return h?tint(h.toUpperCase(),+el.getAttribute('tint')||0):null};
+  const sty=await get('xl/styles.xml');let fills=[],xfs=[],numFmt={};
+  if(sty){const d=XP(sty);fills=TN(TN(d,'fills')[0]||d,'fill').map(f=>{const pf=TN(f,'patternFill')[0];if(!pf)return null;const pt=pf.getAttribute('patternType');if(!pt||pt==='none'||pt==='gray125')return null;return colorOf(TN(pf,'fgColor')[0])||colorOf(TN(pf,'bgColor')[0])});
+    TN(d,'numFmt').forEach(n=>numFmt[n.getAttribute('numFmtId')]=n.getAttribute('formatCode'));
+    const cx=TN(d,'cellXfs')[0];xfs=cx?TN(cx,'xf').map(x=>{const id=x.getAttribute('numFmtId');const fc=numFmt[id]||'';return{fill:fills[+x.getAttribute('fillId')||0]||null,time:/^(18|19|20|21|45|46|47)$/.test(id)||/h+[:.]?m/i.test(fc)}}):[]}
+  const wb=XP(await get('xl/workbook.xml')),rels=XP(await get('xl/_rels/workbook.xml.rels')),rmap={};
+  TN(rels,'Relationship').forEach(r=>rmap[r.getAttribute('Id')]=r.getAttribute('Target'));
+  const sheets=[];
+  for(const sh of TN(wb,'sheet')){const rid=sh.getAttribute('r:id')||[...sh.attributes].find(a=>/id$/.test(a.name)&&a.name!=='sheetId')?.value;let tg=rmap[rid]||'';tg=tg.replace(/^\/?xl\//,'');const x=await get('xl/'+tg);if(!x)continue;
+    const d=XP(x),cells=new Map();let maxR=0,maxC=0;
+    TN(d,'c').forEach(c=>{const rc=refRC(c.getAttribute('r')||'');if(!rc)return;const[r,cc]=rc,t=c.getAttribute('t'),st=xfs[+c.getAttribute('s')||0]||{};const vEl=TN(c,'v')[0];let v=vEl?vEl.textContent:null;
+      if(t==='s')v=ss[+v]??'';else if(t==='inlineStr')v=TN(c,'t').map(e=>e.textContent).join('');else if(t==='b')v=v==='1';else if(t!=='str'&&t!=='e'&&v!=null&&v!==''&&!isNaN(+v))v=+v;
+      if(v==null&&!st.fill)return;cells.set(r+','+cc,{v,fill:st.fill||null,time:!!st.time&&typeof v==='number'});if(r>maxR)maxR=r;if(cc>maxC)maxC=cc});
+    const merges=TN(d,'mergeCell').map(m=>{const[a,b]=(m.getAttribute('ref')||'').split(':');const A=refRC(a),B=refRC(b||a);return A&&B?{r1:A[0],c1:A[1],r2:B[0],c2:B[1]}:null}).filter(Boolean);
+    sheets.push({name:sh.getAttribute('name'),cells,merges,maxR,maxC})}
+  return sheets}
+async function readCsv(text){const lines=text.replace(/\r/g,'').split('\n').filter(l=>l.trim());const sep=lines.some(l=>l.includes('\t'))?'\t':(lines[0].split(';').length>lines[0].split(',').length?';':',');
+  const cells=new Map();let maxC=0;lines.forEach((l,i)=>{const row=[];let cur='',q=false;for(const ch of l){if(ch==='"'){q=!q}else if(ch===sep&&!q){row.push(cur);cur=''}else cur+=ch}row.push(cur);
+    row.forEach((v,j)=>{v=v.trim();if(v!==''){cells.set((i+1)+','+(j+1),{v:isNaN(+v)||/^\d{4,5}$/.test(v)?v:+v,fill:null})}});maxC=Math.max(maxC,row.length)});
+  return[{name:'CSV',cells,merges:[],maxR:lines.length,maxC}]}
+
+/* --- value helpers --- */
+const xc=(S,r,c)=>S.cells.get(r+','+c);const xcv=(S,r,c)=>{const x=xc(S,r,c);return x?x.v:null};
+const tx=v=>v==null?'':String(v).replace(/\s+/g,' ').trim();
+function tmOf(v,isTime){if(v==null||v==='')return null;if(typeof v==='number'){if(isTime||(v>=0&&v<1.0001)||(v%1!==0&&v>1))return Math.round(((v%1)+1)%1*1440)%1440||(v>=0.99999&&v<1.0001?1440:0);return null}
+  const s=String(v).trim().replace(/\s*hrs?\.?$/i,'');const m=s.match(/^(\d{1,2})[:.](\d{2})(?::\d{2})?$/)||s.match(/^(\d{2})(\d{2})$/);if(!m)return null;const h=+m[1],mi=+m[2];if(h>24||mi>59)return null;return h*60+mi}
+const RANGE=/(\d{1,2}[:.]\d{2})\s*(?:-|–|to|—)\s*(\d{1,2}[:.]\d{2})/i;
+function rangeOf(v){const m=RANGE.exec(String(v??''));return m?[tmOf(m[1]),tmOf(m[2])]:null}
+const isTrainTxt=v=>{if(typeof v==='number')return Number.isInteger(v)&&v>=1000&&v<=99999;const s=String(v??'');return/(^|[^\d\-.])\d{4,5}[A-Z]?(?!\d)/.test(s)&&!RANGE.test(s)&&!/^-/.test(s.trim())};
+function normDaysTxt(v){let s=tx(v);if(!s||/^(daily|dly|d|all days|all)$/i.test(s))return'Daily';
+  const DN={mon:1,monday:1,tue:2,tues:2,tuesday:2,wed:3,wednesday:3,thu:4,thur:4,thurs:4,thursday:4,fri:5,friday:5,sat:6,saturday:6,sun:7,sunday:7};
+  const ex=/\b(ex|except|exc)\b\.?/i.test(s);let t=s.replace(/\b(ex|except|exc)\b\.?/ig,' ').toLowerCase();
+  const nums=new Set();t.replace(/[a-z]+/g,w=>{if(DN[w])nums.add(DN[w]);return''});(t.match(/[1-7]/g)||[]).forEach(d=>nums.add(+d));
+  if(!nums.size)return s;const l=[...nums].sort((a,b)=>a-b).join(',');return(ex?'Ex.':'')+l}
+function hue(hex){if(!hex)return null;const r=parseInt(hex.substr(0,2),16)/255,g=parseInt(hex.substr(2,2),16)/255,b=parseInt(hex.substr(4,2),16)/255;const mx=Math.max(r,g,b),mn=Math.min(r,g,b),l=(mx+mn)/2;let h=0,s=0;
+  if(mx!==mn){const d=mx-mn;s=l>.5?d/(2-mx-mn):d/(mx+mn);h=mx===r?((g-b)/d+(g<b?6:0)):mx===g?((b-r)/d+2):((r-g)/d+4);h*=60}return{h,s,l}}
+const isBlank=hex=>{const c=hue(hex);return!c||c.l>0.93}
+function pfColor(hex){const c=hue(hex);if(!c||c.l>0.93)return null;if(c.s<0.15)return'GR';if((c.h<15||c.h>340)&&c.l<0.32)return'P';if(c.h<15||c.h>340)return'T';if(c.h>=75&&c.h<=175)return'O';if(c.h>=195&&c.h<=260)return'E';if(c.h>=330)return'T';return'?'}
+const dist=(a,b)=>{let d=0;for(const i of[0,2,4])d+=(parseInt(a.substr(i,2),16)-parseInt(b.substr(i,2),16))**2;return Math.sqrt(d)};
+
+/* --- geometry: merged anchors, hour rows, filled rects --- */
+function prep(S){S.mAt=new Map();S.inM=new Set();S.merges.forEach(m=>{S.mAt.set(m.r1+','+m.c1,m);for(let r=m.r1;r<=m.r2;r++)for(let c=m.c1;c<=m.c2;c++)if(r!==m.r1||c!==m.c1)S.inM.add(r+','+c)});
+  S.items=[];S.cells.forEach((x,k)=>{if(S.inM.has(k))return;const[r,c]=k.split(',').map(Number),m=S.mAt.get(k);S.items.push({r1:r,c1:c,r2:m?m.r2:r,c2:m?m.c2:c,v:x.v,fill:x.fill,time:x.time})});
+  S.items.sort((a,b)=>a.r1-b.r1||a.c1-b.c1)}
+function hourRows(S){const rows={};S.items.forEach(it=>{if(it.v==null||it.v==='')return;const s=String(it.v).trim();if(!/^\d{1,2}$/.test(s))return;const h=+s;if(h>24)return;(rows[it.r1]??=[]).push({h,c1:it.c1,c2:it.c2})});
+  const out=[];Object.entries(rows).forEach(([r,L])=>{L.sort((a,b)=>a.c1-b.c1);let inc=0;for(let i=1;i<L.length;i++)if(L[i].h===L[i-1].h+1)inc++;if(L.length>=8&&inc>=L.length*0.8)out.push({r:+r,L})});return out}
+function axis(HR){const L=HR.L,diffs=[];for(let i=1;i<L.length;i++)if(L[i].h===L[i-1].h+1)diffs.push(L[i].c1-L[i-1].c1);diffs.sort((a,b)=>a-b);const k=diffs[Math.floor(diffs.length/2)]||6,cm=60/k;
+  const ref=L.find(x=>x.c2-x.c1+1===k)||L[Math.floor(L.length/2)];const merged=ref.c2-ref.c1+1===k;
+  const start=merged?ref.c1:ref.c1-(k-1);/* label = end of hour (h-1..h) */let off=(ref.h-1)*60-start*cm;
+  return{k,cm,m:c=>c*cm+off,shift(d){off+=d},col0:Math.round((0-off)/cm),colEnd:Math.round((1440-off)/cm)-1}}
+function rects(S,cA,cB,rA,rB){const out=[];S.items.forEach(it=>{if(!it.fill||isBlank(it.fill))return;if(it.r1<rA||it.r1>rB||it.c2<cA||it.c1>cB)return;out.push({...it})});
+  /* join horizontal runs of unmerged same-colour cells */out.sort((a,b)=>a.r1-b.r1||a.c1-b.c1);const J=[];out.forEach(x=>{const p=J[J.length-1];if(p&&p.r1===x.r1&&p.r2===x.r2&&p.fill===x.fill&&p.c2+1===x.c1&&!S.mAt.has(x.r1+','+x.c1)&&p.c2===p.c1+(p.n||1)-1&&(p.v==null||x.v==null)){p.c2=x.c2;p.n=(p.n||1)+1;if(p.v==null)p.v=x.v}else J.push({...x,n:1})});return J}
+
+/* --- 1) PF berthing chart --- */
+function parsePfChart(S){const H=hourRows(S);if(!H.length)return null;const HR=H[0],ax=axis(HR);const gA=Math.max(1,ax.col0),gB=ax.colEnd;
+  /* PF label column: left of grid, short values, most anchors below the hour row */
+  let best=null;for(let c=1;c<gA;c++){const an=S.items.filter(it=>it.c1===c&&it.r1>HR.r&&it.v!=null&&String(it.v).trim()!==''&&String(it.v).trim().length<=6&&!/^(pf|platform|p\.f\.)$/i.test(String(it.v).trim()));if(an.length>=2&&(!best||an.length>best.an.length))best={c,an}}
+  if(!best)return null;if(best.an.filter(a=>DAYK(a.v)).length>=5)return null;const pfs=best.an.map((a,i)=>({name:tx(a.v),r1:a.r1,r2:a.r2>a.r1?a.r2:((best.an[i+1]?.r1??S.maxR+1)-1)}));
+  /* de-duplicate repeated names in one block (e.g. label repeated) */const P=[];pfs.forEach(p=>{const q=P[P.length-1];if(q&&q.name===p.name&&p.r1<=q.r2+1)q.r2=Math.max(q.r2,p.r2);else P.push(p)});
+  P.forEach(p=>{for(let c=gB+1;c<=S.maxC;c++){for(let r=p.r1;r<=p.r2;r++){const v=xcv(S,r,c);if(typeof v==='number'&&v>=4&&v<=40){p.cap=v;break}}if(p.cap)break}});
+  const R=rects(S,gA,gB,HR.r+1,S.maxR),texts=S.items.filter(it=>it.c2>=gA&&it.c1<=gB&&it.r1>HR.r&&it.v!=null&&String(it.v).trim()!=='');
+  const trains=[],used=new Set(),cal=[];
+  P.forEach(p=>{let mine=R.filter(x=>x.r1>=p.r1&&x.r1<=p.r2).map(x=>({...x,k:pfColor(x.fill)})).filter(x=>x.k&&x.k!=='GR'&&x.k!=='?');
+    /* merge vertical duplicates (same cols, same colour, stacked rows) */const U=[];mine.sort((a,b)=>a.c1-b.c1||a.r1-b.r1).forEach(x=>{const q=U.find(u=>u.k===x.k&&u.c1===x.c1&&u.c2===x.c2&&x.r1<=u.r2+1);if(q){q.r2=Math.max(q.r2,x.r2);if(q.v==null)q.v=x.v}else U.push({...x})});
+    /* boxes: horizontally touching red→green = Term→Orig */U.sort((a,b)=>a.c1-b.c1);const B=[];U.forEach(x=>{const q=B[B.length-1];if(q&&x.c1<=q.c2+1&&x.r1<=q.r2&&x.r2>=q.r1&&q.ks.at(-1)!==x.k){q.c2=Math.max(q.c2,x.c2);q.ks.push(x.k);q.r1=Math.min(q.r1,x.r1);q.r2=Math.max(q.r2,x.r2)}else B.push({c1:x.c1,c2:x.c2,r1:x.r1,r2:x.r2,ks:[x.k],v:x.v})});
+    const lab=b=>{const inside=texts.find(t=>!used.has(t)&&t.c1>=b.c1-1&&t.c1<=b.c2&&t.r1>=b.r1&&t.r1<=b.r2&&isTrainTxt(t.v));
+      const above=texts.filter(t=>!used.has(t)&&t.r1>=p.r1&&t.r1<b.r1&&t.c2>=b.c1&&t.c1<=b.c2&&isTrainTxt(t.v)).sort((a,c)=>c.r1-a.r1||Math.abs((a.c1+a.c2)/2-(b.c1+b.c2)/2)-Math.abs((c.c1+c.c2)/2-(b.c1+b.c2)/2))[0];const t=inside||above;if(t)used.add(t);return t};
+    const tim=b=>{const t=texts.filter(t=>!used.has(t)&&t.r1>b.r2&&t.r1<=b.r2+3&&t.c2>=b.c1&&t.c1<=b.c2&&rangeOf(t.v)).sort((a,c)=>a.r1-c.r1)[0];if(t)used.add(t);return t};
+    B.forEach(b=>{const L=lab(b),T=tim(b),g0=ax.m(b.c1),g1=ax.m(b.c2+1);const rg=T?rangeOf(T.v):null;if(rg)cal.push(rg[0]-g0);
+      const ks=b.ks,kind=ks.includes('T')&&ks.includes('O')?'TO':ks[0]==='T'?'T':ks[0]==='O'?'O':ks[0]==='E'?'E':'P';trains.push({pf:p.name,kind,label:L?tx(L.v):'',rg,g0,g1,src:'chart'})});
+    /* labelled, timed but uncoloured entries */
+    texts.filter(t=>!used.has(t)&&t.r1>=p.r1&&t.r1<=p.r2&&isTrainTxt(t.v)).forEach(t=>{const T=texts.find(z=>!used.has(z)&&z.r1>t.r2&&z.r1<=t.r2+5&&z.c2>=t.c1&&z.c1<=t.c2&&rangeOf(z.v));if(!T)return;used.add(t);used.add(T);
+      trains.push({pf:p.name,kind:'T',label:tx(t.v),rg:rangeOf(T.v),g0:ax.m(t.c1),g1:ax.m(t.c2+1),src:'chart',rem:'Not coloured in source chart – verify type'})})});
+  /* calibrate axis against printed timings */if(cal.length>=3){const s=cal.slice().sort((a,b)=>a-b),md=s[Math.floor(s.length/2)];if(Math.abs(md)>=ax.cm*1.5){const d=Math.round(md/60)*60;trains.forEach(t=>{t.g0+=d;t.g1+=d})}}
+  /* build rows; drop the 00:00 tail of a train that runs past midnight */
+  const out=[];trains.forEach(t=>{let f=t.rg?t.rg[0]:t.g0,e=t.rg?t.rg[1]:t.g1;f=((Math.round(f)%1440)+1440)%1440;e=((Math.round(e)%1440)+1440)%1440;const tail=!t.rg&&Math.round(t.g0)<=0;
+    out.push({...t,from:f,to:e,tail,approx:!t.rg})});
+  const rows=out.filter(t=>!(t.tail&&out.some(o=>o!==t&&o.pf===t.pf&&o.rg&&o.rg[1]<o.rg[0]&&t.to<=o.rg[1]+20)));
+  const tt=findTitle(S);return{kind:'pf',station:tt.name,wef:tt.wef,pfs:P.map(p=>({name:p.name,cap:p.cap||''})),trains:rows.map(toTrain),note:`${P.length} PFs · ${rows.length} trains read from coloured boxes`}}
+function splitLabel(label,kind){let l=String(label||'').replace(/(\)|\d)\s+(?=\d)/g,'$1,').replace(/\s+/g,'');let days='';const br=l.match(/\(([^()]*)\)/g)||[];
+  if(br.length===1&&/\)$/.test(l)&&!/,(?![^(]*\))/.test(l)){days=normDaysTxt(br[0].slice(1,-1));l=l.replace(/\([^()]*\)$/,'')}
+  if(kind==='TO'){const segs=l.split(/[,;](?![^(]*\))/).filter(Boolean),A=[],D=[];
+    segs.forEach(sg=>{const parts=sg.split(/\/(?![^(]*\))/);if(parts.length>1){A.push(parts[0]);D.push(...parts.slice(1))}else A.push(sg)});
+    if(D.length)return{arr:A.join(','),dep:D.join(','),days}}
+  return kind==='O'?{arr:'',dep:l,days}:{arr:l,dep:'',days}}
+function toTrain(t){const sp=splitLabel(t.label,t.kind);const k=t.kind==='E'||t.kind==='P'?t.kind:t.kind;
+  const r={pf:t.pf||'AUTO',kind:k==='E'?'E':k,arr:sp.arr,dep:sp.dep,from:fmt(t.from),to:t.to===1440?'24:00':fmt(t.to),days:sp.days||'Daily',load:'',rem:[t.rem,t.approx?'Timing read from box position – verify':''].filter(Boolean).join('; ')};
+  if(!r.arr&&!r.dep)r.rem=(r.rem?r.rem+'; ':'')+'No train no. in source';return r}
+function findTitle(S){let name='',wef='';S.items.filter(it=>it.r1<=6&&typeof it.v==='string').forEach(it=>{const s=tx(it.v);const m=s.match(/(?:berthing|chart)\s+(?:of|at|for)\s+(.+?)(?=\s*(?:[-–,.]\s*)?(?:updated|w\.?\s?e\.?\s?f|master|$))/i);if(m&&!name)name=m[1].replace(/[.\s]+$/,'');
+    const d=s.match(/(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/);if(d&&!wef)wef=`${d[3]}-${d[2].padStart(2,'0')}-${d[1].padStart(2,'0')}`});return{name,wef}}
+
+/* --- 2) Line chart (7 day rows per line) --- */
+const DAYK=v=>{const s=tx(v).toUpperCase().replace(/[^A-Z]/g,'');return{M:1,MO:1,MON:1,T:2,TU:2,TUE:2,W:3,WE:3,WED:3,TH:4,THU:4,F:5,FR:5,FRI:5,S:6,SA:6,SAT:6,SU:7,SUN:7}[s]};
+function parseLineChart(S){const H=hourRows(S);if(!H.length)return null;
+  /* legend: activity words with a coloured cell just left of them */
+  const leg=[];S.items.forEach(it=>{if(typeof it.v!=='string')return;const a=parseAct(it.v);if(!a)return;for(let c=it.c1-1;c>=it.c1-3;c--){const x=xc(S,it.r1,c);if(x&&x.fill&&!isBlank(x.fill)){leg.push({act:a,fill:x.fill});break}}});
+  const actOfFill=f=>{if(leg.length){let b=null;leg.forEach(l=>{const d=dist(l.fill,f);if(!b||d<b.d)b={...l,d}});return b.act}const k=pfColor(f);return k==='T'?'STB':k==='O'?'SAM':k==='E'?'SEC':k==='GR'?'RPC':'PM'};
+  /* blocks of 7 day rows */const blocks=[];for(let c=1;c<=4;c++){for(let r=1;r<=S.maxR-6;r++){const ks=[0,1,2,3,4,5,6].map(i=>DAYK(xcv(S,r+i,c)));
+      const okSeq=ks[0]===1&&ks[1]===2&&ks[2]===3&&ks[3]===4&&ks[4]===5&&(ks[5]===6||ks[5]===7)&&(ks[6]===6||ks[6]===7);if(okSeq){blocks.push({c,r});r+=6}}if(blocks.length)break}
+  if(!blocks.length)return null;
+  const lines=[],occ=[];
+  blocks.forEach(B=>{const hr=H.filter(h=>h.r<B.r).pop()||H[0],ax=axis(hr),gA=Math.max(B.c+1,ax.col0),gB=ax.colEnd;
+    let name='';for(let r=B.r-1;r>=Math.max(1,B.r-4)&&!name;r--){const it=S.items.find(x=>x.r1===r&&x.c1<=B.c+1&&typeof x.v==='string'&&!/^\d+$/.test(x.v.trim())&&!/^(stable|washing|center|centre|shunting)?\s*lines?$/i.test(x.v.trim()));if(it)name=tx(it.v).replace(/\bno\.?\s*/i,'').replace(/\s+/g,' ')}
+    name=name||('Line '+(lines.length+1));let n=name,k=2;while(lines.some(l=>l.name===n))n=name+' ('+k+++')';name=n;lines.push({name,type:guessType(name)});
+    for(let d=0;d<7;d++){const r=B.r+d,rs=rects(S,gA,gB,r,r).sort((a,b)=>a.c1-b.c1);let prev=null;
+      rs.forEach(x=>{let lab=x.v!=null&&isTrainTxt(x.v)?tx(x.v):'';if(!lab&&prev&&prev.c2+1>=x.c1)lab=prev.lab;
+        const o={line:name,day:d,train:lab,act:actOfFill(x.fill),from:Math.max(0,Math.round(ax.m(x.c1))),to:Math.min(1440,Math.round(ax.m(Math.min(x.c2,gB)+1))),c2:x.c2,lab};occ.push(o);prev=o})}});
+  /* join overnight: a stay ending 24:00 continued at 00:00 next day */
+  occ.forEach(o=>{if(o.to<1440||o.dead)return;const n=occ.find(q=>!q.dead&&q.line===o.line&&q.day===(o.day+1)%7&&q.from<=0&&q.train===o.train&&q.act===o.act);if(n){o.to=1440+n.to;n.dead=true}
+    else if(occ.some(q=>q!==o&&!q.dead&&q.line===o.line&&q.day===o.day&&q.from<=0&&q.train===o.train))o.rem='Night stay drawn on the same day row in source – check days'});
+  const live=occ.filter(o=>!o.dead),G={};live.forEach(o=>{const key=[o.line,o.train,o.act,o.from,o.to].join('|');(G[key]??={...o,days:[]}).days.push(o.day+1)});
+  const occs=Object.values(G).map(g=>({line:g.line,train:g.train,act:g.act,from:fmt(Math.max(0,g.from)),to:g.to===1440?'24:00':fmt(g.to),days:g.days.length===7?'Daily':g.days.sort().join(','),rem:[g.rem,g.train?'':'No train no. in source'].filter(Boolean).join('; ')}));
+  const tt=findTitle(S);return{kind:'ln',station:tt.name,wef:tt.wef,lines,occs,note:`${lines.length} lines · ${occs.length} occupations read (${leg.length?'colours matched to the sheet legend':'colours guessed – no legend found'}; timings from ${Math.round(60/axis(H[0]).k)}-min box positions)`}}
+
+/* --- 3) Plain table (any column order) --- */
+const ROLES=[['pf','PF'],['line','Line'],['kind','Type'],['arr','Arr. train'],['dep','Dep. train'],['train','Train no.'],['from','PF from'],['to','PF to'],['range','Time range'],['atime','Arrival time'],['dtime','Departure time'],['days','Days'],['load','Load'],['act','Activity'],['rem','Remarks'],['skip','— ignore —']];
+function guessRole(h){h=String(h||'').toLowerCase().replace(/\s+/g,' ');
+  if(/remark|note|comment/.test(h))return'rem';if(/activity|purpose/.test(h))return'act';if(/^(s\.? ?no\.?|sr\.? ?no\.?|sl\.? ?no\.?|#)$/.test(h))return'skip';
+  if(/(arr|arrival|incoming|termin)/.test(h)&&/(train|no|trn)/.test(h))return'arr';if(/(dep|departure|outgoing|origin)/.test(h)&&/(train|no|trn)/.test(h))return'dep';
+  if(/check|status|type$/.test(h)&&/check|status/.test(h))return'skip';
+  if(/\b(pf|p\/f|plat|platform)\b/.test(h)&&!/(from|to)\b.*\d/.test(h)&&!/time/.test(h))return /from/.test(h)?'from':/\bto\b/.test(h)?'to':'pf';
+  if(/\b(line|w\/l|berth)\b/.test(h))return'line';if(/type|category|t\/o/.test(h))return'kind';if(/day|freq|running|\bd\.?o\.?r/.test(h))return'days';
+  if(/load|coach|composition|length/.test(h))return'load';if(/train|trn|^no\.?$/.test(h))return'train';
+  if(/arr|arrival/.test(h))return'atime';if(/dep|departure/.test(h))return'dtime';if(/from|start|placement|occupied from|in time/.test(h))return'from';if(/\bto\b|till|upto|up to|release|out time/.test(h))return'to';return null}
+function profile(S,c,r0){let n=0,tm=0,rg=0,tr=0,sm=0,dy=0;for(let r=r0;r<=Math.min(S.maxR,r0+300);r++){const x=xc(S,r,c);if(!x||x.v==null||x.v==='')continue;n++;const v=x.v;
+    if(rangeOf(v))rg++;else if(tmOf(v,x.time)!=null&&(x.time||typeof v!=='number'||v<1))tm++;if(isTrainTxt(v))tr++;if(String(v).length<=4&&!isTrainTxt(v))sm++;if(/daily|ex|mon|tue|wed|thu|fri|sat|sun|^[1-7](,[1-7])*$/i.test(String(v)))dy++}
+  return{n,tm:n?tm/n:0,rg:n?rg/n:0,tr:n?tr/n:0,sm:n?sm/n:0,dy:n?dy/n:0}}
+function detectTable(S){let hr=0,best=0;for(let r=1;r<=Math.min(20,S.maxR);r++){let k=0;for(let c=1;c<=S.maxC;c++){const v=xcv(S,r,c);if(typeof v==='string'&&guessRole(v))k++}if(k>best){best=k;hr=r}}
+  const r0=best>=2?hr+1:1,map={};const cols=[];for(let c=1;c<=S.maxC;c++){const p=profile(S,c,r0);if(!p.n&&!(best>=2&&xcv(S,hr,c)))continue;cols.push({c,head:best>=2?tx(xcv(S,hr,c)):'',p})}
+  cols.forEach(o=>{let g=o.head?guessRole(o.head):null;const p=o.p;
+    if(g==='train'&&p.tm>0.6)g=null;if((g==='from'||g==='to'||g==='atime'||g==='dtime')&&p.tm<0.4&&p.rg<0.4)g=p.tr>0.6?'train':'skip';
+    if(!g){if(o.head){g='skip?'}else if(p.rg>0.5)g='range';else if(p.tm>0.6)g='time?';else if(p.tr>0.6)g='train';else if(p.dy>0.6)g='days';else g='skip'}o.role=g});
+  const has=r=>cols.some(o=>o.role===r);
+  /* unknown headings: use only to fill a missing role, and only on strong evidence */
+  cols.filter(o=>o.role==='skip?').forEach(o=>{const p=o.p;if(p.rg>0.7&&!has('range')&&!has('from'))o.role='range';else if(p.tr>0.85&&!has('train')&&!has('arr')&&!has('dep'))o.role='train';else if(p.tm>0.85&&!has('from')&&!has('atime')&&!has('dtime'))o.role='time?';else o.role='skip'});
+  const tc=cols.filter(o=>o.role==='time?');tc.forEach((o,i)=>o.role=i===0?'from':i===1?'to':'skip');
+  /* one column per role: keep the first */const seen=new Set();cols.forEach(o=>{if(o.role==='skip'||o.role==='rem')return;if(seen.has(o.role))o.role='skip';else seen.add(o.role)});
+  if(!cols.some(o=>o.role==='arr'||o.role==='dep'||o.role==='train'))return null;if(!cols.some(o=>['from','to','range','atime','dtime'].includes(o.role)))return null;
+  return{hr:best>=2?hr:0,r0,cols}}
+function tableRows(S,T,opt,isLines){const out=[];const get=(r,role)=>{const o=T.cols.find(o=>o.role===role);if(!o)return null;const x=xc(S,r,o.c);return x?{v:x.v,time:x.time}:null};
+  for(let r=T.r0;r<=S.maxR;r++){const V=role=>{const x=get(r,role);return x?x.v:null};const T2=role=>{const x=get(r,role);return x?tmOf(x.v,x.time):null};
+    let arr=tx(V('arr')),dep=tx(V('dep'));const trn=tx(V('train'));if(!arr&&!dep&&!trn)continue;
+    let f=T2('from'),t=T2('to');const rg=rangeOf(V('range'));if(rg){f=rg[0];t=rg[1]}const at=T2('atime'),dt=T2('dtime');let kind=parseKind(V('kind'));
+    if(isLines){out.push({line:tx(V('line'))||tx(V('pf')),train:trn||arr||dep,act:parseAct(V('act'))||'STB',from:f!=null?fmt(f):'',to:t!=null?fmt(t):'',days:normDaysTxt(V('days')),rem:tx(V('rem'))});continue}
+    if(!arr&&!dep&&trn){if(kind==='O')dep=trn;else if(kind==='TO'){const sp=splitLabel(trn,'TO');arr=sp.arr;dep=sp.dep}else if(f==null&&at!=null&&dt==null){arr=trn;kind=kind||'T'}else if(f==null&&dt!=null&&at==null){dep=trn;kind=kind||'O'}else if(f==null&&at!=null&&dt!=null){arr=trn;kind=kind||'P'}else arr=trn}
+    if(!kind)kind=arr&&dep?'TO':dep&&!arr?'O':'T';
+    let note='';if(f==null||t==null){if(at!=null&&dt!=null){f=at;t=dt}else if(at!=null){f=at;t=(at+opt.term)%1440;note='PF release assumed '+opt.term+' min after arrival'}else if(dt!=null){f=(dt-opt.orig+1440)%1440;t=dt;note='Placement assumed '+opt.orig+' min before departure'}
+      else if(f!=null&&t==null){t=(f+opt.term)%1440;note='PF to assumed +'+opt.term+' min'}else if(t!=null&&f==null){f=(t-opt.orig+1440)%1440;note='PF from assumed −'+opt.orig+' min'}}
+    let pf=tx(V('pf'));if(!pf||/^(auto|a|\?|-|–)$/i.test(pf))pf='AUTO';
+    const row={pf,kind,arr,dep,from:f!=null?fmt(f):'',to:t!=null?(t===1440?'24:00':fmt(t)):'',days:normDaysTxt(V('days')),load:tx(V('load')),rem:[tx(V('rem')),note].filter(Boolean).join('; ')};
+    if(kind!=='TO'){if(kind==='O'&&!row.dep){row.dep=row.arr;row.arr=''}else if(kind!=='O'&&!row.arr){row.arr=row.dep;row.dep=''}}out.push(row)}
+  return out}
+function parseTable(S,opt,force){const T=force||detectTable(S);if(!T)return null;const isLines=T.cols.some(o=>o.role==='line'||o.role==='act')&&!T.cols.some(o=>o.role==='pf'&&o.role!=='line');
+  const rows=tableRows(S,T,opt,isLines),tt=findTitle(S);
+  if(isLines){const names=[...new Set(rows.map(r=>r.line).filter(Boolean))];return{kind:'ln',table:T,station:tt.name,wef:tt.wef,lines:names.map(n=>({name:n,type:guessType(n)})),occs:rows,note:`Table · ${rows.length} line occupations`}}
+  const pfn=[...new Set(rows.map(r=>r.pf).filter(p=>p&&p!=='AUTO'))].sort((a,b)=>(parseFloat(a)||999)-(parseFloat(b)||999)||String(a).localeCompare(b));
+  return{kind:'pf',table:T,station:tt.name,wef:tt.wef,pfs:pfn.map(n=>({name:n,cap:''})),trains:rows,note:`Table · ${rows.length} trains`+(rows.some(r=>r.pf==='AUTO')?` · ${rows.filter(r=>r.pf==='AUTO').length} without PF (Auto)`:'')}}
+
+/* --- analyse a workbook: try every sheet, every reader --- */
+function analyse(sheets,opt){return sheets.map(S=>{prep(S);let r=null,err='';try{r=parsePfChart(S)}catch(e){err=e.message}
+  let l=null;try{l=parseLineChart(S)}catch(e){err=err||e.message}let t=null;try{t=parseTable(S,opt)}catch(e){err=err||e.message}
+  const cands=[r,l,t].filter(Boolean).map(x=>({...x,score:(x.trains||x.occs).filter(o=>(o.arr||o.dep||o.train)&&o.from).length*(x===l?3:1)}));cands.sort((a,b)=>b.score-a.score);
+  return{S,best:cands[0]||null,all:cands,err}})}
+
+/* --- dialog --- */
+let IMP=null;
+function impOpt(){return{term:Math.max(0,+$('#iTerm').value||30),orig:Math.max(0,+$('#iOrig').value||30)}}
+async function impFile(f){$('#iInfo').textContent='Reading '+f.name+' …';$('#iPrev').innerHTML='';$('#iGo').disabled=true;
+  try{const buf=await f.arrayBuffer();const sheets=/\.csv$|\.txt$/i.test(f.name)?await readCsv(new TextDecoder().decode(buf)):await readXlsx(buf);
+    IMP={file:f.name,sheets,res:analyse(sheets,impOpt())};const good=IMP.res.filter(x=>x.best);
+    if(!good.length){$('#iInfo').textContent='No berthing chart or train list recognised in '+f.name+'. Check that it has train numbers and timings, or paste the rows via Trains → Paste from Excel.';return}
+    good.sort((a,b)=>b.best.score-a.best.score);$('#iSheet').innerHTML=IMP.res.map((x,i)=>`<option value="${i}"${x===good[0]?' selected':''}>${esc(x.S.name)} — ${x.best?esc(x.best.kind==='pf'?'PF berthing':'Lines')+': '+esc(x.best.note):'nothing recognised'}</option>`).join('');
+    impShow()}catch(e){console.error(e);$('#iInfo').textContent='Could not read the file: '+e.message}}
+function impShow(){if(!IMP)return;const x=IMP.res[+$('#iSheet').value];if(!x||!x.best){$('#iPrev').innerHTML='';$('#iInfo').textContent='Nothing recognised on this sheet.';$('#iGo').disabled=true;return}
+  const R=x.best;IMP.cur=R;const isPf=R.kind==='pf';
+  $('#iInfo').innerHTML=`<b>${esc(R.station||'Station name not found')}</b>${R.wef?' · w.e.f. '+esc(R.wef.split('-').reverse().join('/')):''} · ${esc(R.note)}`;
+  $('#iName').value=R.station||'';$('#iMapW').classList.toggle('hid',!R.table);$('#iDurW').classList.toggle('hid',!(R.table&&isPf));
+  if(R.table)$('#iMap').innerHTML=R.table.cols.map(o=>`<label class="note" style="display:inline-flex;flex-direction:column;margin:0 8px 6px 0">${esc(o.head||('Column '+o.c))}<select data-ic="${o.c}" class="fld" style="min-height:34px">${ROLES.map(([k,n])=>`<option value="${k}"${o.role===k?' selected':''}>${n}</option>`).join('')}</select></label>`).join('');
+  const rows=isPf?R.trains:R.occs,flag=r=>/verify|assumed|No train/.test(r.rem||'');
+  $('#iPrev').innerHTML=`<table><thead><tr>${isPf?'<th>PF</th><th>Type</th><th>Arr.</th><th>Dep.</th>':'<th>Line</th><th>Train</th><th>Activity</th>'}<th>From</th><th>To</th><th>Days</th>${isPf?'<th>Load</th>':''}<th>Note</th></tr></thead><tbody>${rows.slice(0,400).map(r=>`<tr${flag(r)?' style="background:var(--warnbg)"':''}>${isPf?`<td>${esc(r.pf==='AUTO'?'Auto':r.pf)}</td><td>${esc(tname(r.kind))}</td><td>${esc(r.arr)}</td><td>${esc(r.dep)}</td>`:`<td>${esc(r.line)}</td><td>${esc(r.train)}</td><td>${esc(actOf(r.act)[1])}</td>`}<td>${esc(r.from)}</td><td>${esc(r.to)}</td><td>${esc(r.days)}</td>${isPf?`<td>${esc(r.load)}</td>`:''}<td class="note">${esc(r.rem||'')}</td></tr>`).join('')}</tbody></table>`;
+  const nf=rows.filter(flag).length;$('#iCount').textContent=`${rows.length} ${isPf?'trains':'occupations'}${isPf?' on '+R.pfs.length+' PFs':' on '+R.lines.length+' lines'}${nf?' · '+nf+' highlighted to verify':''}`;
+  const tgt=$('#iTgt');tgt.querySelector('[value=add]').disabled=tgt.querySelector('[value=rep]').disabled=!st();if(!st())tgt.value='new';
+  $('#iAuto').closest('label').classList.toggle('hid',!(isPf&&R.trains.some(t=>t.pf==='AUTO')));$('#iGo').disabled=!rows.length}
+$('#impB').onclick=()=>{IMP=null;$('#iFile').value='';$('#iInfo').textContent='Choose an Excel (.xlsx) or CSV file: an old berthing chart, a stabling / washing line chart, or any train list.';$('#iPrev').innerHTML='';$('#iSheet').innerHTML='';$('#iMapW').classList.add('hid');$('#iDurW').classList.add('hid');$('#iCount').textContent='';$('#iGo').disabled=true;$('#dlgImp').showModal()};
+$('#iFile').addEventListener('change',e=>{const f=e.target.files[0];if(f)impFile(f)});
+const dz=$('#iDrop');['dragover','dragenter'].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();dz.style.borderColor='var(--acc)'}));dz.addEventListener('dragleave',()=>dz.style.borderColor='');
+dz.addEventListener('drop',e=>{e.preventDefault();dz.style.borderColor='';const f=e.dataTransfer.files[0];if(f)impFile(f)});
+$('#iSheet').addEventListener('change',impShow);
+$('#iMap').addEventListener('change',e=>{const c=+e.target.dataset.ic;if(!c||!IMP)return;const x=IMP.res[+$('#iSheet').value],T=x.best.table;T.cols.find(o=>o.c===c).role=e.target.value;const nr=parseTable(x.S,impOpt(),T);if(nr){x.best={...nr,score:0}}impShow()});
+['#iTerm','#iOrig'].forEach(q=>$(q).addEventListener('change',()=>{if(!IMP)return;const x=IMP.res[+$('#iSheet').value];if(x.best&&x.best.table){const nr=parseTable(x.S,impOpt(),x.best.table);if(nr)x.best={...nr,score:0};impShow()}}));
+$('#dlgImp').addEventListener('close',()=>{if($('#dlgImp').returnValue!=='ok'||!IMP||!IMP.cur)return;const R=IMP.cur,tg=$('#iTgt').value,isPf=R.kind==='pf';let s;
+  if(tg==='new'){const name=$('#iName').value.trim()||R.station||IMP.file.replace(/\.[^.]+$/,'');const id=newId(name);
+    s={id,name,wef:R.wef||new Date().toISOString().slice(0,10),note:'MASTER COPY',gap:0,pfs:isPf?R.pfs.map(p=>({...p})):[],trains:[],lines:isPf?[]:R.lines.map(l=>({...l,cap:''})),occs:[],useLines:!isPf,log:[]};stations[id]=s;cur=id}
+  else{s=st();if(isPf){R.pfs.forEach(p=>{if(!s.pfs.some(q=>String(q.name)===String(p.name)))s.pfs.push({...p})})}else{R.lines.forEach(l=>{if(!s.lines.some(q=>String(q.name)===String(l.name)))s.lines.push({...l,cap:''})})}}
+  const rows=JSON.parse(JSON.stringify(isPf?R.trains:R.occs));
+  if(isPf){if(tg==='rep')s.trains=rows;else s.trains=s.trains.concat(rows)}else{if(tg==='rep')s.occs=rows;else s.occs=s.occs.concat(rows)}
+  if(isPf&&!s.pfs.length&&rows.some(r=>r.pf==='AUTO'))toast('No PFs in the file – set the number of PFs under Station setup, then Auto-allocate');
+  touch(`Imported ${rows.length} ${isPf?'trains':'line occupations'} from ${IMP.file} (sheet ${IMP.res[+$('#iSheet').value].S.name})`+(tg==='new'?' into new station '+s.name:tg==='rep'?' replacing existing entries':''));
+  $('#cType').value=isPf?'pf':'ln';refresh();tab(isPf?'trains':'lines');
+  const nAuto=isPf?rows.filter(r=>r.pf==='AUTO').length:0;toast(`Imported ${rows.length} ${isPf?'trains':'occupations'}`+(nAuto?` – ${nAuto} need a PF`:'')+' – check highlighted notes and Checks');
+  if(nAuto&&$('#iAuto').checked&&s.pfs.length)setTimeout(()=>$('#autoBtn').click(),300)});
+
 /* ---------- toast ---------- */
 let tT=null;function toast(m,undo,lbl='Undo'){const t=$('#toast');$('#toastT').textContent=m;$('#toastB').textContent=lbl;$('#toastB').classList.toggle('hid',!undo);$('#toastB').onclick=()=>{undo&&undo();t.classList.remove('on')};t.classList.add('on');clearTimeout(tT);tT=setTimeout(()=>t.classList.remove('on'),undo?7000:3500)}
 

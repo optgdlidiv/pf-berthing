@@ -21,6 +21,14 @@ Checks flag clashes (same PF, overlapping time, common day), bad timings and loa
   The chart shows one block per line (00–24 hrs × Mon–Sun), grouped by type; a stay past midnight continues in the next day's row.
 Pick what to view/print in **Chart**: PF Berthing, All lines, or one line type. Click a title, PF number or line name on the chart to rename it.
 
+## Import from Excel (auto-fill)
+**Import Excel** (top bar) reads an .xlsx or .csv and fills everything in. It recognises, sheet by sheet:
+- **Old PF berthing charts** – PF numbers, capacities, coloured boxes (red terminating / green originating / red+green Term → Orig), train numbers with days in brackets, printed timings (or box positions if no timing is printed), station name and w.e.f. date.
+- **Stabling / washing line charts** – line names, 7 day rows, activity colours matched to the sheet's own legend, overnight stays joined across days.
+- **Any train list or timetable** – columns found from headings and contents (PF, train no., arr./dep. train, PF from/to, arrival/departure time, days in any form such as *Mon, Wed* or *Ex Sun*, type, load, remarks). Each column guess can be changed. With only arrival or departure times the PF window is assumed (default 30 min, editable) and noted on the row; rows without PF become **Auto** and can be auto-allocated straight away.
+
+A preview shows every row first; anything uncertain is highlighted. Import into a new station, or add to / replace the current one. Old .xls files: open in Excel and *Save As .xlsx*.
+
 ## Auto PF allocation and PFs not to be used
 - In **Trains**, set PF = **Auto** (pasted rows with a blank PF are Auto too) and press **Auto-allocate PFs**. A preview shows the PF chosen for each train before anything changes; **Apply** (undo available).
 - Choice of PF: free on every running day incl. clearance gap and not blocked → capacity closest to the load → shortest idle gap before the train → lower PF number.
